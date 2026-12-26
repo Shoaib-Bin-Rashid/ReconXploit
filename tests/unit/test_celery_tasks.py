@@ -16,8 +16,13 @@ from datetime import datetime
 @pytest.fixture(autouse=True)
 def no_db(monkeypatch):
     """Prevent any real DB calls."""
+    # Patch the name scan_tasks actually calls. Patching it on
+    # backend.models.database only worked when scan_tasks happened to be
+    # imported for the first time inside a test, and then the mock stayed
+    # bound for the rest of the session.
+    import backend.tasks.scan_tasks  # noqa: F401
     monkeypatch.setattr(
-        "backend.models.database.get_db_context",
+        "backend.tasks.scan_tasks.get_db_context",
         lambda: _NullCtx(),
     )
 
@@ -156,7 +161,7 @@ class TestRunFullScan:
             "backend.modules.discovery.SubdomainDiscovery": MagicMock(return_value=MagicMock(run=MagicMock(return_value=10))),
             "backend.modules.validation.LiveHostValidator": MagicMock(return_value=MagicMock(
                 run=MagicMock(return_value=5),
-                get_live_urls=MagicMock(return_value=[{"url": "http://sub.example.com"}])
+                get_results=MagicMock(return_value=[{"url": "http://sub.example.com"}])
             )),
             "backend.modules.port_scan.PortScanner": MagicMock(return_value=MagicMock(run=MagicMock(return_value=3))),
             "backend.modules.vuln_scan.VulnerabilityScanner": MagicMock(return_value=MagicMock(run=MagicMock(return_value=2))),
@@ -223,7 +228,7 @@ class TestRunFullScan:
 
         mock_validator = MagicMock()
         mock_validator.run.return_value = 1
-        mock_validator.get_live_urls.return_value = [{"url": "http://example.com"}]
+        mock_validator.get_results.return_value = [{"url": "http://example.com"}]
 
         with patch("backend.tasks.scan_tasks._set_status"), \
              patch("backend.tasks.scan_tasks._progress"), \
@@ -251,43 +256,66 @@ class TestRunFullScan:
 # ──────────────────────────────────────────────────────────────────────────────
 
 class TestCheckScheduledScans:
-    def test_runs_without_error_when_no_targets(self):
-        from backend.tasks.scan_tasks import check_scheduled_scans
-        mock_state = MagicMock()
-        mock_state.all.return_value = {}
-        with patch("backend.modules.scheduler.SchedulerState", return_value=mock_state):
-            check_scheduled_scans.apply().result  # should not raise
+    """
+    These run the task against real SQLite tables and a real SchedulerState
+    file. The earlier versions mocked the state with a MagicMock exposing an
+    `all()` method that SchedulerState does not have, and never reached the
+    database, so they passed while the task itself raised.
+    """
 
-    def test_skips_disabled_targets(self):
+    @pytest.fixture(autouse=True)
+    def no_db(self):
+        """Override the module-level mock session: this class uses sqlite_db."""
+
+    @staticmethod
+    def _run(sqlite_db, entries, registered=("example.com",)):
+        from backend.models.models import Target
+        from backend.modules.scheduler import SchedulerState
         from backend.tasks.scan_tasks import check_scheduled_scans
-        mock_state = MagicMock()
-        mock_state.all.return_value = {
-            "disabled.com": {"status": "disabled", "next_run": "2000-01-01T00:00:00"}
-        }
-        with patch("backend.modules.scheduler.SchedulerState", return_value=mock_state), \
-             patch("backend.tasks.scan_tasks.run_full_scan") as mock_rfs:
-            check_scheduled_scans.apply().result
+
+        with sqlite_db() as db:
+            for domain in registered:
+                db.add(Target(domain=domain, status="active"))
+            db.commit()
+
+        state = SchedulerState()
+        for domain, info in entries.items():
+            state.upsert_target(domain, **info)
+
+        with patch("backend.tasks.scan_tasks.run_full_scan") as mock_rfs:
+            check_scheduled_scans.apply(throw=True)
+        return mock_rfs
+
+    def test_runs_without_error_when_no_targets(self, sqlite_db):
+        self._run(sqlite_db, {}).delay.assert_not_called()
+
+    def test_skips_disabled_targets(self, sqlite_db):
+        mock_rfs = self._run(sqlite_db, {
+            "example.com": {"status": "disabled", "next_run": "2000-01-01T00:00:00"},
+        })
         mock_rfs.delay.assert_not_called()
 
-    def test_skips_targets_with_no_next_run(self):
-        from backend.tasks.scan_tasks import check_scheduled_scans
-        mock_state = MagicMock()
-        mock_state.all.return_value = {
-            "example.com": {"status": "active", "next_run": None}
-        }
-        with patch("backend.modules.scheduler.SchedulerState", return_value=mock_state), \
-             patch("backend.tasks.scan_tasks.run_full_scan") as mock_rfs:
-            check_scheduled_scans.apply().result
+    def test_skips_targets_with_no_next_run(self, sqlite_db):
+        mock_rfs = self._run(sqlite_db, {"example.com": {"next_run": None}})
         mock_rfs.delay.assert_not_called()
 
-    def test_skips_targets_not_yet_due(self):
-        from backend.tasks.scan_tasks import check_scheduled_scans
-        future = "2099-12-31T23:59:59"
-        mock_state = MagicMock()
-        mock_state.all.return_value = {
-            "example.com": {"status": "active", "next_run": future}
-        }
-        with patch("backend.modules.scheduler.SchedulerState", return_value=mock_state), \
-             patch("backend.tasks.scan_tasks.run_full_scan") as mock_rfs:
-            check_scheduled_scans.apply().result
+    def test_skips_targets_not_yet_due(self, sqlite_db):
+        mock_rfs = self._run(sqlite_db, {"example.com": {"next_run": "2099-12-31T23:59:59"}})
         mock_rfs.delay.assert_not_called()
+
+    def test_skips_due_targets_that_are_not_registered(self, sqlite_db):
+        mock_rfs = self._run(
+            sqlite_db, {"unknown.example": {"next_run": "2000-01-01T00:00:00"}},
+        )
+        mock_rfs.delay.assert_not_called()
+
+    def test_due_target_gets_a_pending_scan_and_is_dispatched(self, sqlite_db):
+        from backend.models.models import Scan
+
+        mock_rfs = self._run(sqlite_db, {
+            "example.com": {"next_run": "2000-01-01T00:00:00", "mode": "quick"},
+        })
+        with sqlite_db() as db:
+            (scan,) = db.query(Scan).all()
+            assert (scan.status, scan.scan_type) == ("pending", "quick")
+            mock_rfs.delay.assert_called_once_with(scan.id, "example.com", "quick")

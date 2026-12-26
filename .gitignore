@@ -1,0 +1,40 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+.venv/
+venv/
+env/
+
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+
+# Scan output (everything under data/ is generated; keep only the placeholders)
+data/**
+!data/**/
+!data/**/.gitkeep
+logs/
+*.log
+
+# Downloaded tool binaries and archives
+tools/*
+!tools/.gitkeep
+*.zip
+*.tar.gz
+
+# Frontend
+node_modules/
+.next/
+out/
+*.tsbuildinfo
+next-env.d.ts
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/

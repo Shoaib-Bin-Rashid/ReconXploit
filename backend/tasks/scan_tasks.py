@@ -92,7 +92,8 @@ def run_full_scan(
             if subdomains:
                 validator = LiveHostValidator(domain, scan_id)
                 stats["live_hosts"] = validator.run(subdomains)
-                live_hosts = validator.get_live_urls()  # type: ignore[attr-defined]
+                # Later phases read "url" and "ip" from these dicts.
+                live_hosts = validator.get_results()
             logger.info(f"[{scan_id}] validation → {stats['live_hosts']} live hosts")
 
         # ── Phase 3: Port Scanning ────────────────────────────────────────────
@@ -123,11 +124,9 @@ def run_full_scan(
         if run_all or "changes" in phases:
             _progress(self, "changes", domain)
             from backend.modules.change_detection import ChangeDetector
-            current_data = {
-                "subdomains": subdomains,
-                "live_hosts": live_hosts,
-                "stats": stats,
-            }
+            current_data = _build_scan_data(scan_id, domain, stats)
+            current_data["subdomains"] = subdomains
+            current_data["live_hosts"] = live_hosts
             stats["changes"] = ChangeDetector(domain, scan_id).run(current_data)
             logger.info(f"[{scan_id}] changes → {stats['changes']} changes")
 
@@ -152,8 +151,7 @@ def run_full_scan(
             _progress(self, "screenshots", domain)
             if live_hosts:
                 from backend.modules.screenshots import ScreenshotEngine
-                urls = [h["url"] if isinstance(h, dict) else h for h in live_hosts]
-                ScreenshotEngine(domain, scan_id).run(urls)
+                ScreenshotEngine(domain, scan_id).run(live_hosts)
 
         # ── Done ──────────────────────────────────────────────────────────────
         _set_status(scan_id, "completed", stats=stats)
@@ -198,10 +196,11 @@ def check_scheduled_scans():
     now = datetime.utcnow()
 
     with get_db_context() as db:
+        # Read the ids while the session is open; the rows expire on commit.
         targets = db.query(Target).filter(Target.status == "active").all()
-        target_map = {t.domain: t for t in targets}
+        target_ids = {t.domain: t.id for t in targets}
 
-    for domain, info in state.all().items():
+    for domain, info in state.all_targets().items():
         if info.get("status") == "disabled":
             continue
 
@@ -217,14 +216,14 @@ def check_scheduled_scans():
         if now < next_run:
             continue
 
-        target = target_map.get(domain)
-        if not target:
+        target_id = target_ids.get(domain)
+        if not target_id:
             continue
 
         logger.info(f"[beat] triggering scheduled scan for {domain}")
         scan = Scan(
             id=str(uuid.uuid4()),
-            target_id=target.id,
+            target_id=target_id,
             scan_type=info.get("mode", "full"),
             status="pending",
             start_time=now,
@@ -291,23 +290,32 @@ def _build_scan_data(scan_id: str, domain: str, stats: Dict) -> Dict:
         js    = db.query(JsIntelligence).filter(JsIntelligence.scan_id == scan_id).all()
         chgs  = db.query(Change).filter(Change.scan_id == scan_id).all()
 
-    return {
-        "domain": domain,
-        "stats":  stats,
-        "vulnerabilities": [
-            {"severity": v.severity, "template_id": v.template_id, "name": v.name}
-            for v in vulns
-        ],
-        "ports": [
-            {"port": p.port, "service": p.service, "state": p.state}
-            for p in ports
-        ],
-        "js_findings": [
-            {"type": j.finding_type, "value": j.value}
-            for j in js
-        ],
-        "changes": [
-            {"change_type": c.change_type, "asset": c.asset}
-            for c in chgs
-        ],
-    }
+        # Same dict shapes the phase modules produce, so the change detector,
+        # risk scorer and alert builder read these exactly as they do in the CLI.
+        return {
+            "domain": domain,
+            "stats":  stats,
+            "vulnerabilities": [
+                {"template_id": v.template_id, "name": v.vulnerability_name,
+                 "severity": v.severity, "matched_at": v.matched_at}
+                for v in vulns
+            ],
+            "ports": [
+                {"ip": p.ip_address, "host": p.ip_address, "port": p.port,
+                 "protocol": p.protocol, "state": p.state, "service": p.service_name,
+                 "version": p.service_version, "is_sensitive": bool(p.is_sensitive)}
+                for p in ports
+            ],
+            "js_findings": [
+                {"source_url": j.source_url, "finding_type": j.finding_type,
+                 "finding_value": j.finding_value, "secret_type": j.secret_type,
+                 "risk_level": j.risk_level}
+                for j in js
+            ],
+            "changes": [
+                {"change_type": c.change_type, "asset_type": c.asset_type,
+                 "asset_id": c.asset_identifier, "severity": c.severity,
+                 "is_significant": bool(c.is_significant)}
+                for c in chgs
+            ],
+        }

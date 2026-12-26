@@ -1,0 +1,4 @@
+# Test dependencies: pip install -r requirements-dev.txt
+-r backend/requirements.txt
+pytest==7.4.3
+httpx==0.25.2   # used by fastapi.testclient

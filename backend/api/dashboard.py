@@ -100,21 +100,15 @@ def _overview_cached() -> DashboardOverview:
         scans_today = db.query(func.count(Scan.id))\
                         .filter(Scan.created_at >= today_start).scalar() or 0
 
-        # Average risk score — latest score per target via subquery
-        try:
-            scores = db.query(RiskScore.score)\
-                       .filter(RiskScore.asset_type == "scan")\
-                       .order_by(RiskScore.calculated_at.desc())\
-                       .all()
-            seen: set = set()
-            unique_scores = []
-            for (score,) in scores:
-                if score not in seen:
-                    seen.add(score)
-                    unique_scores.append(score)
-            avg_score = round(sum(unique_scores) / len(unique_scores), 1) if unique_scores else 0.0
-        except Exception:
-            avg_score = 0.0
+        # Average of the latest scan-level risk score of each target
+        rows = db.query(RiskScore.target_id, RiskScore.score)\
+                 .filter(RiskScore.asset_type == "scan")\
+                 .order_by(RiskScore.calculated_at.desc())\
+                 .all()
+        latest: dict = {}
+        for target_id, score in rows:
+            latest.setdefault(target_id, score)
+        avg_score = round(sum(latest.values()) / len(latest), 1) if latest else 0.0
 
         return DashboardOverview(
             total_targets    = total_targets,
@@ -159,7 +153,7 @@ def recent_changes(
                 domain         = target.domain if target else "unknown",
                 change_type    = c.change_type or "",
                 severity       = c.severity or "info",
-                asset_id       = c.asset_id or "",
+                asset_id       = c.asset_identifier or "",
                 is_significant = bool(c.is_significant),
                 detected_at    = c.detected_at,
             ))
@@ -195,13 +189,18 @@ def _top_risks_cached(limit: int) -> List[TopRiskTarget]:
                 latest_score[rs.target_id] = rs.score
 
         # Batch load vuln counts per target (two aggregation queries)
-        vuln_total_rows = db.query(Vulnerability.target_id, func.count(Vulnerability.id))\
-                           .filter(Vulnerability.target_id.in_(target_ids))\
-                           .group_by(Vulnerability.target_id).all()
-        vuln_critical_rows = db.query(Vulnerability.target_id, func.count(Vulnerability.id))\
-                              .filter(Vulnerability.target_id.in_(target_ids),
+        # vulnerabilities has no target_id column; group through the scan.
+        vuln_total_rows = db.query(Scan.target_id, func.count(Vulnerability.id))\
+                           .select_from(Vulnerability)\
+                           .join(Scan, Vulnerability.scan_id == Scan.id)\
+                           .filter(Scan.target_id.in_(target_ids))\
+                           .group_by(Scan.target_id).all()
+        vuln_critical_rows = db.query(Scan.target_id, func.count(Vulnerability.id))\
+                              .select_from(Vulnerability)\
+                              .join(Scan, Vulnerability.scan_id == Scan.id)\
+                              .filter(Scan.target_id.in_(target_ids),
                                       Vulnerability.severity == "critical")\
-                              .group_by(Vulnerability.target_id).all()
+                              .group_by(Scan.target_id).all()
 
         vuln_total    = dict(vuln_total_rows)
         vuln_critical = dict(vuln_critical_rows)

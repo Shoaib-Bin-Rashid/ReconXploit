@@ -15,6 +15,7 @@ from backend.core.config import settings
 from backend.models.database import get_db_context
 from backend.models.models import Subdomain
 from backend.utils.file_storage import save_subdomains
+from backend.utils.scope import in_scope
 
 logger = logging.getLogger(__name__)
 
@@ -73,11 +74,11 @@ class SubdomainDiscovery:
             try:
                 data = json.loads(line)
                 host = data.get("host", "").strip().lower()
-                if host and self.domain in host:
+                if in_scope(host, self.domain):
                     self.results.add((host, "subfinder"))
             except json.JSONDecodeError:
                 subdomain = line.strip().lower()
-                if subdomain and self.domain in subdomain:
+                if in_scope(subdomain, self.domain):
                     self.results.add((subdomain, "subfinder"))
 
     def _run_assetfinder(self):
@@ -86,7 +87,7 @@ class SubdomainDiscovery:
         output = self._execute(cmd, "assetfinder")
         for line in output.strip().splitlines():
             subdomain = line.strip().lower()
-            if subdomain and self.domain in subdomain:
+            if in_scope(subdomain, self.domain):
                 self.results.add((subdomain, "assetfinder"))
 
     def _run_amass(self):
@@ -101,7 +102,7 @@ class SubdomainDiscovery:
         output = self._execute(cmd, "amass", timeout=60)
         for line in output.strip().splitlines():
             subdomain = line.strip().lower()
-            if subdomain and self.domain in subdomain:
+            if in_scope(subdomain, self.domain):
                 self.results.add((subdomain, "amass"))
 
     def _run_findomain(self):
@@ -114,7 +115,7 @@ class SubdomainDiscovery:
         output = self._execute(cmd, "findomain")
         for line in output.strip().splitlines():
             subdomain = line.strip().lower()
-            if subdomain and self.domain in subdomain:
+            if in_scope(subdomain, self.domain):
                 self.results.add((subdomain, "findomain"))
 
     def _run_crtsh(self):
@@ -134,7 +135,7 @@ class SubdomainDiscovery:
                         name = entry.get("name_value", "")
                         for subdomain in name.splitlines():
                             subdomain = subdomain.strip().lower().lstrip("*.")
-                            if subdomain and self.domain in subdomain:
+                            if in_scope(subdomain, self.domain):
                                 self.results.add((subdomain, "crt.sh"))
                 return # Success
             except Exception as e:

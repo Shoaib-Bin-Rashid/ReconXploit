@@ -25,7 +25,7 @@ CREATE TABLE targets (
 CREATE TABLE scans (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     target_id UUID NOT NULL REFERENCES targets(id) ON DELETE CASCADE,
-    scan_type VARCHAR(50) DEFAULT 'full' CHECK (scan_type IN ('full', 'quick', 'deep', 'custom')),
+    scan_type VARCHAR(50) DEFAULT 'full' CHECK (scan_type IN ('full', 'passive', 'quick', 'deep', 'custom')),
     status VARCHAR(20) DEFAULT 'pending' CHECK (status IN ('pending', 'running', 'completed', 'failed', 'cancelled')),
     start_time TIMESTAMP,
     end_time TIMESTAMP,

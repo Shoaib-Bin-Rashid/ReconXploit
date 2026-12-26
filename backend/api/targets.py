@@ -16,11 +16,12 @@ from datetime import datetime
 from typing import List, Optional
 
 from fastapi import APIRouter, HTTPException, Depends, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 
 from backend.models.database import get_db_context
 from backend.models.models import Target, Scan, Subdomain, LiveHost, Vulnerability
+from backend.utils.scope import normalize_domain
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -36,6 +37,11 @@ class TargetCreate(BaseModel):
     scan_mode: Optional[str] = Field("full", description="full|passive|quick|deep")
     notes: Optional[str] = None
     interval_hours: Optional[int] = Field(24, ge=1, le=8760)
+
+    @field_validator("domain")
+    @classmethod
+    def _valid_domain(cls, value: str) -> str:
+        return normalize_domain(value)
 
 
 class TargetUpdate(BaseModel):
@@ -98,11 +104,13 @@ def create_target(body: TargetCreate):
         if existing:
             raise HTTPException(status_code=409, detail=f"Target '{body.domain}' already exists")
 
+        # The API calls these "program" and "notes"; the table stores them
+        # as organization and description.
         target = Target(
-            domain    = body.domain.strip().lower(),
-            program   = body.program,
-            status    = "active",
-            notes     = body.notes,
+            domain       = body.domain,
+            organization = body.program,
+            status       = "active",
+            description  = body.notes,
         )
         db.add(target)
         db.commit()
@@ -130,7 +138,7 @@ def update_target(domain: str, body: TargetUpdate):
                 raise HTTPException(400, f"status must be one of {valid}")
             target.status = body.status
         if body.notes is not None:
-            target.notes = body.notes
+            target.description = body.notes
         db.commit()
         db.refresh(target)
         return _target_out(target)
@@ -153,16 +161,18 @@ def target_summary(domain: str):
         target = _get_or_404(db, domain)
 
         scans = db.query(Scan).filter(Scan.target_id == target.id)\
-                  .order_by(Scan.started_at.desc()).all()
-        last_scan = scans[0].started_at if scans else None
+                  .order_by(Scan.created_at.desc()).all()
+        last_scan = (scans[0].start_time or scans[0].created_at) if scans else None
 
         subdomain_count = db.query(Subdomain)\
             .filter(Subdomain.target_id == target.id).count()
-        live_host_count = db.query(LiveHost)\
-            .filter(LiveHost.target_id == target.id).count()
+        # live_hosts and vulnerabilities carry no target_id; they belong to
+        # a target through their scan.
+        live_host_count = db.query(LiveHost).join(Scan, LiveHost.scan_id == Scan.id)\
+            .filter(Scan.target_id == target.id).count()
 
-        vulns = db.query(Vulnerability)\
-            .filter(Vulnerability.target_id == target.id).all()
+        vulns = db.query(Vulnerability).join(Scan, Vulnerability.scan_id == Scan.id)\
+            .filter(Scan.target_id == target.id).all()
         critical = sum(1 for v in vulns if v.severity == "critical")
         high     = sum(1 for v in vulns if v.severity == "high")
 
@@ -205,9 +215,9 @@ def _target_out(t: Target) -> TargetOut:
     return TargetOut(
         id         = t.id,
         domain     = t.domain,
-        program    = getattr(t, "program", None),
+        program    = t.organization,
         status     = t.status,
-        scan_mode  = getattr(t, "scan_mode", None),
-        notes      = getattr(t, "notes", None),
-        created_at = getattr(t, "created_at", None),
+        scan_mode  = None,  # not stored per target; the mode is chosen per scan
+        notes      = t.description,
+        created_at = t.created_at,
     )

@@ -387,75 +387,88 @@ class ScanScheduler:
             logger.error(f"[Scheduler] Scan error for {domain}: {e}")
             self.state.mark_error(domain, str(e))
 
-    def _execute_scan(self, domain: str, mode: str) -> int:
+    def _execute_scan(self, domain: str, mode: str, scan_id: Optional[str] = None) -> int:
         """
-        Execute the full scan pipeline for a domain.
-        Returns the overall risk score.
+        Execute the scan pipeline for a domain.
+
+        Registers the target and a scan row first (the phase modules store
+        their findings against that row) unless the caller already created the
+        scan and passes its id. Returns the overall risk score.
         """
-        import uuid
         from backend.modules.discovery      import SubdomainDiscovery
-        from backend.modules.validation     import HostValidator
+        from backend.modules.validation     import LiveHostValidator
         from backend.modules.port_scan      import PortScanner
-        from backend.modules.vuln_scan      import VulnScanner
-        from backend.modules.js_analysis    import JSAnalyzer
+        from backend.modules.vuln_scan      import VulnerabilityScanner
+        from backend.modules.js_analysis    import JsAnalyzer
         from backend.modules.change_detection import ChangeDetector
         from backend.modules.risk_scoring   import RiskScorer
         from backend.modules.alerts         import AlertManager
         from backend.modules.screenshots    import ScreenshotEngine
+        from backend.utils.scope            import normalize_domain
 
-        scan_id   = str(uuid.uuid4())
+        domain    = normalize_domain(domain)
         phases    = _mode_to_phases(mode)
-        scan_data = {}
+        own_scan  = scan_id is None
+        if own_scan:
+            scan_id = _register_scan(domain, mode)
+        scan_data: Dict = {}
 
-        subdomains = []
-        if "discovery" in phases:
-            d = SubdomainDiscovery(domain, scan_id)
-            d.run()
-            subdomains = d.get_results()
-            scan_data["subdomains"] = subdomains
+        try:
+            subdomains: List[str] = []
+            if "discovery" in phases:
+                d = SubdomainDiscovery(domain, scan_id)
+                d.run()
+                subdomains = d.get_subdomains()
+                scan_data["subdomains"] = subdomains
 
-        live_hosts = []
-        if "live_hosts" in phases:
-            v = HostValidator(domain, scan_id)
-            v.run(subdomains)
-            live_hosts = v.get_results()
-            scan_data["live_hosts"] = live_hosts
+            live_hosts: List[Dict] = []
+            if "live_hosts" in phases:
+                v = LiveHostValidator(domain, scan_id)
+                v.run(subdomains)
+                live_hosts = v.get_results()
+                scan_data["live_hosts"] = live_hosts
 
-        if "ports" in phases:
-            ps = PortScanner(domain, scan_id)
-            ps.run(live_hosts)
-            scan_data["ports"] = ps.get_results()
+            if "ports" in phases:
+                ps = PortScanner(domain, scan_id)
+                ps.run(live_hosts)
+                scan_data["ports"] = ps.get_results()
 
-        if "vulns" in phases:
-            vs = VulnScanner(domain, scan_id)
-            vs.run(live_hosts)
-            scan_data["vulnerabilities"] = vs.get_results()
+            if "vulns" in phases:
+                vs = VulnerabilityScanner(domain, scan_id)
+                vs.run(live_hosts)
+                scan_data["vulnerabilities"] = vs.get_results()
 
-        if "js" in phases:
-            js = JSAnalyzer(domain, scan_id)
-            js.run(live_hosts)
-            scan_data["js_findings"] = js.get_results()
+            if "js" in phases:
+                js = JsAnalyzer(domain, scan_id)
+                js.run(live_hosts)
+                scan_data["js_findings"] = js.get_results()
 
-        changes = []
-        if "changes" in phases:
-            cd = ChangeDetector(domain, scan_id)
-            cd.run(scan_data)
-            changes = cd.get_results()
-            scan_data["changes"] = changes
+            changes: List[Dict] = []
+            if "changes" in phases:
+                cd = ChangeDetector(domain, scan_id)
+                cd.run(scan_data)
+                changes = cd.get_results()
+                scan_data["changes"] = changes
 
-        score = 0
-        if "risk" in phases:
-            rs = RiskScorer(domain, scan_id)
-            score = rs.run(scan_data)
+            score = 0
+            if "risk" in phases:
+                rs = RiskScorer(domain, scan_id)
+                score = rs.run(scan_data)
 
-        if "alerts" in phases:
-            am = AlertManager(domain, scan_id)
-            am.run(score, scan_data, changes)
+            if "alerts" in phases:
+                am = AlertManager(domain, scan_id)
+                am.run(score, scan_data, changes)
 
-        if "screenshots" in phases:
-            se = ScreenshotEngine(domain, scan_id)
-            se.run(live_hosts)
+            if "screenshots" in phases:
+                se = ScreenshotEngine(domain, scan_id)
+                se.run(live_hosts)
+        except Exception:
+            if own_scan:
+                _finish_scan(scan_id, "failed")
+            raise
 
+        if own_scan:
+            _finish_scan(scan_id, "completed")
         return score
 
     def _sync_targets(self) -> None:
@@ -493,6 +506,48 @@ def _mode_to_phases(mode: str) -> List[str]:
                     "changes", "risk", "alerts", "screenshots"],
     }
     return MAP.get(mode, MAP["full"])
+
+
+def _register_scan(domain: str, mode: str) -> str:
+    """
+    Make sure the target exists and open a scan row for it. Returns the scan id.
+    Without a database the scan still runs and writes its text files; the
+    phase modules log and skip their own inserts.
+    """
+    import uuid
+    from backend.models.database import get_db_context
+    from backend.models.models import Scan, Target
+
+    scan_id = str(uuid.uuid4())
+    scan_type = mode if mode in ("full", "passive", "quick", "deep") else "full"
+    try:
+        with get_db_context() as db:
+            target = db.query(Target).filter(Target.domain == domain).first()
+            if not target:
+                target = Target(domain=domain, status="active")
+                db.add(target)
+                db.flush()
+            db.add(Scan(
+                id=scan_id, target_id=target.id, scan_type=scan_type,
+                status="running", start_time=datetime.utcnow(),
+            ))
+    except Exception as e:
+        logger.warning(f"[Scheduler] Could not register scan for {domain}: {e}")
+    return scan_id
+
+
+def _finish_scan(scan_id: str, status: str) -> None:
+    from backend.models.database import get_db_context
+    from backend.models.models import Scan
+
+    try:
+        with get_db_context() as db:
+            scan = db.query(Scan).filter(Scan.id == scan_id).first()
+            if scan:
+                scan.status = status
+                scan.end_time = datetime.utcnow()
+    except Exception as e:
+        logger.warning(f"[Scheduler] Could not mark scan {scan_id} {status}: {e}")
 
 
 def _now_iso() -> str:

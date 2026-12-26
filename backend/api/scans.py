@@ -12,7 +12,7 @@ Endpoints:
 import logging
 import uuid as uuid_mod
 from datetime import datetime
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 from fastapi import APIRouter, HTTPException, BackgroundTasks, Query, Depends
 from pydantic import BaseModel, Field
@@ -32,7 +32,7 @@ router = APIRouter()
 
 class ScanTrigger(BaseModel):
     domain: str
-    mode: str = Field("full", description="full|passive|quick|deep")
+    mode: Literal["full", "passive", "quick", "deep"] = "full"
 
 
 class ScanOut(BaseModel):
@@ -183,11 +183,11 @@ def get_scan_results(scan_id: str):
             domain       = domain,
             mode         = scan.scan_type or "full",
             status       = scan.status,
-            started_at   = scan.created_at,
+            started_at   = scan.start_time or scan.created_at,
             completed_at = scan.end_time,
             subdomains   = [{"subdomain": s.subdomain, "source": s.source} for s in subdomains],
             live_hosts   = [{"url": h.url, "status_code": h.status_code, "title": h.title} for h in live_hosts],
-            ports        = [{"host": p.host, "port": p.port_number, "service": p.service_name} for p in ports],
+            ports        = [{"host": p.ip_address, "port": p.port, "service": p.service_name} for p in ports],
             vulnerabilities = [
                 {"name": v.vulnerability_name, "severity": v.severity, "url": v.matched_at}
                 for v in vulns
@@ -231,12 +231,11 @@ def _run_scan_bg(domain: str, mode: str, scan_id: str) -> None:
     """Run the full scan pipeline in a background thread."""
     try:
         _set_scan_status(scan_id, "running")
-        from backend.modules.scheduler import ScanScheduler, _mode_to_phases
-        import uuid
+        from backend.modules.scheduler import ScanScheduler
 
-        phases = _mode_to_phases(mode)
-        sched  = ScanScheduler.__new__(ScanScheduler)
-        score  = sched._execute_scan.__func__(sched, domain, mode)  # type: ignore
+        # Only the pipeline is needed, not the daemon state, so skip __init__.
+        sched = ScanScheduler.__new__(ScanScheduler)
+        score = sched._execute_scan(domain, mode, scan_id=scan_id)
         _set_scan_status(scan_id, "completed")
         logger.info(f"Background scan complete: {domain} score={score}")
     except Exception as e:
@@ -278,7 +277,7 @@ def _scan_out(scan: Scan, db) -> ScanOut:
         target_domain  = target.domain if target else None,
         scan_type      = scan.scan_type,
         status         = scan.status,
-        started_at     = scan.created_at,
+        started_at     = scan.start_time or scan.created_at,
         completed_at   = scan.end_time,
-        findings_count = getattr(scan, "findings_count", None),
+        findings_count = None,  # not tracked on the scan row; see /scans/{id}/results
     )

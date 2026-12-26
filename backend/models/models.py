@@ -108,7 +108,7 @@ class Scan(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "scan_type IN ('full', 'quick', 'deep', 'custom')",
+            "scan_type IN ('full', 'passive', 'quick', 'deep', 'custom')",
             name="chk_scan_type"
         ),
         CheckConstraint(

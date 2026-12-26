@@ -3,7 +3,7 @@ import os
 import pytest
 from pathlib import Path
 from unittest.mock import patch, MagicMock, call
-from backend.modules.screenshots import ScreenshotEngine, SCREENSHOTS_DIR, TIMEOUT_SECONDS, MAX_URLS
+from backend.modules.screenshots import ScreenshotEngine, TIMEOUT_SECONDS, MAX_URLS
 
 
 # ─────────────────────────────────────────────
@@ -39,10 +39,11 @@ class TestScreenshotEngineInit:
         e = _engine()
         assert e.get_gallery() == []
 
-    def test_output_dir_created(self, tmp_path, monkeypatch):
-        monkeypatch.chdir(tmp_path)
-        e = ScreenshotEngine("newdomain.com", "scan-x")
-        assert (tmp_path / "data" / "screenshots" / "newdomain.com").exists()
+    def test_output_dir_created(self, _isolated_data_dir):
+        # The engine writes under the project root (settings.screenshots_path),
+        # not the working directory, so assert against the isolated root.
+        ScreenshotEngine("newdomain.com", "scan-x")
+        assert (_isolated_data_dir / "data" / "screenshots" / "newdomain.com").is_dir()
 
 
 # ─────────────────────────────────────────────

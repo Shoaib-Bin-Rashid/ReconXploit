@@ -41,7 +41,10 @@ tools:
   assetfinder: assetfinder
   amass: amass
   findomain: findomain
-  httpx: /opt/homebrew/bin/httpx
+  # ProjectDiscovery httpx. The Python "httpx" package installs a command with
+  # the same name; if that one comes first on PATH, set an absolute path here
+  # or export RECON_TOOL_HTTPX.
+  httpx: httpx
   gowitness: gowitness
   naabu: naabu
   nmap: nmap

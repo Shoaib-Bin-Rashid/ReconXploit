@@ -28,6 +28,7 @@ from typing import List, Dict, Optional, Tuple
 from backend.core.config import settings
 from backend.models.database import get_db_context
 from backend.utils.file_storage import save_js_findings
+from backend.utils.scope import in_scope
 
 logger = logging.getLogger(__name__)
 
@@ -359,8 +360,8 @@ class JsAnalyzer:
         for url in urls:
             try:
                 parsed = urllib.parse.urlparse(url)
-                # Must be same domain or subdomain
-                if self.domain not in parsed.netloc:
+                # Must be the target domain or one of its subdomains
+                if not in_scope(parsed.hostname or "", self.domain):
                     continue
                 path = parsed.path.lower().split("?")[0]
                 if not path.endswith(".js"):
@@ -393,14 +394,18 @@ class JsAnalyzer:
                 value = match.group(value_group).strip()
                 if not value or len(value) < 6:
                     continue
+                redacted = self._redact(value, secret_type)
+                context = self._extract_context(content, value)
                 findings.append({
                     "source_url":    js_url,
                     "js_file_url":   js_url,
                     "finding_type":  secret_type,
-                    "finding_value": self._redact(value, secret_type),
+                    "finding_value": redacted,
                     "secret_type":   secret_type,
                     "risk_level":    risk,
-                    "context":       self._extract_context(content, value),
+                    # The surrounding snippet contains the secret itself; store
+                    # it with the same redaction as the value.
+                    "context":       context.replace(value, redacted) if context else None,
                 })
 
         # Endpoint extraction

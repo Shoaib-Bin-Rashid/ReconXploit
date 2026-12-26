@@ -16,7 +16,7 @@ from pydantic import BaseModel
 from datetime import datetime
 
 from backend.models.database import get_db_context
-from backend.models.models import Vulnerability, Target
+from backend.models.models import Scan, Target, Vulnerability
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -67,7 +67,7 @@ def list_vulns(
         if domain:
             target = db.query(Target).filter(Target.domain == domain).first()
             if target:
-                q = q.filter(Vulnerability.target_id == target.id)
+                q = _for_target(q, target.id)
             else:
                 return []
         if severity:
@@ -85,7 +85,7 @@ def vuln_stats():
         for v in vulns:
             sev = (v.severity or "info").lower()
             by_sev[sev] = by_sev.get(sev, 0) + 1
-            t = db.query(Target).filter(Target.id == v.target_id).first()
+            t = _target_of(v, db)
             tname = t.domain if t else "unknown"
             by_target[tname] = by_target.get(tname, 0) + 1
         return VulnStats(
@@ -109,7 +109,7 @@ def vulns_for_target(
         target = db.query(Target).filter(Target.domain == domain).first()
         if not target:
             raise HTTPException(404, f"Target '{domain}' not found")
-        q = db.query(Vulnerability).filter(Vulnerability.target_id == target.id)
+        q = _for_target(db.query(Vulnerability), target.id)
         if severity:
             q = q.filter(Vulnerability.severity == severity)
         vulns = q.order_by(Vulnerability.first_seen.desc()).limit(limit).all()
@@ -129,16 +129,25 @@ def get_vuln(vuln_id: str):
 # Helpers
 # ─────────────────────────────────────────────
 
+def _for_target(query, target_id: str):
+    """vulnerabilities has no target_id column; a finding belongs to a target through its scan."""
+    return query.join(Scan, Vulnerability.scan_id == Scan.id).filter(Scan.target_id == target_id)
+
+
+def _target_of(v: Vulnerability, db) -> Optional[Target]:
+    return db.query(Target).join(Scan, Scan.target_id == Target.id).filter(Scan.id == v.scan_id).first()
+
+
 def _vuln_out(v: Vulnerability, db) -> VulnOut:
-    target = db.query(Target).filter(Target.id == v.target_id).first()
+    target = _target_of(v, db)
     return VulnOut(
         id                  = v.id,
         target_domain       = target.domain if target else None,
         vulnerability_name  = v.vulnerability_name,
         severity            = v.severity,
         matched_at          = v.matched_at,
-        template_id         = getattr(v, "template_id", None),
-        cve_id              = getattr(v, "cve_id", None),
-        description         = getattr(v, "description", None),
-        discovered_at       = getattr(v, "discovered_at", None),
+        template_id         = v.template_id,
+        cve_id              = v.cve_id,
+        description         = v.description,
+        discovered_at       = v.first_seen,
     )
