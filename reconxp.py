@@ -5,7 +5,7 @@ Usage:
   python reconxp.py target.com                   # Full scan
   python reconxp.py target.com --mode passive    # Passive only (no active probing)
   python reconxp.py target.com --mode quick      # Quick scan (discovery + live hosts)
-  python reconxp.py target.com --mode deep       # Deep scan (everything + brute force)
+  python reconxp.py target.com --mode deep       # Currently the same phases and settings as full
   python reconxp.py --mode auto                  # Automation daemon (all targets, scheduled)
 """
 
@@ -55,7 +55,7 @@ MODES = {
         "label": "Deep Scan",
         "color": "bold red",
         "phases": ["discovery", "live_hosts", "ports", "vulns", "js", "changes", "risk", "alerts", "screenshots"],
-        "description": "Full scan + brute force wordlists. Thorough but slow.",
+        "description": "Currently identical to full: same phases, same tool settings.",
     },
     "auto": {
         "label": "Automation Daemon",
@@ -83,8 +83,8 @@ TARGETS_FILE = DATA_DIR / "targets.txt"
 
 def print_banner():
     console.print(f"[bold red]{BANNER}[/bold red]")
-    console.print("[bold cyan]  Ultimate Automated Recon Platform[/bold cyan]")
-    console.print("[dim]  v0.1.0 | Bug Bounty Intelligence Engine[/dim]\n")
+    console.print("[bold cyan]  Attack surface reconnaissance automation[/bold cyan]")
+    console.print("[dim]  v0.1.0 | authorized targets only[/dim]\n")
 
 
 def print_mode_info(mode: str, target: str = None):
@@ -283,9 +283,11 @@ def run_scan(domain: str, mode: str):
 
     if "changes" in phases:
         changes = run_phase_changes(domain, scan_id, scan_data)
+        scan_data["changes"] = changes
 
     if "risk" in phases:
         risk_score = run_phase_risk(domain, scan_id, scan_data)
+        scan_data["risk_score"] = risk_score
 
     if "alerts" in phases:
         run_phase_alerts(domain, scan_id, risk_score, scan_data, changes)
@@ -388,7 +390,7 @@ def run_auto_mode(interval: int):
     "--mode", "-m", default="full",
     type=click.Choice(["full", "passive", "quick", "deep", "auto"]),
     show_default=True,
-    help="full=all phases | passive=discovery only | quick=discovery+live | deep=full+brute | auto=daemon",
+    help="full=all phases | passive=discovery only | quick=discovery+live | deep=same as full | auto=daemon",
 )
 @click.option("--interval", "-i", default=3600, show_default=True,
               help="Poll interval in seconds for --mode auto")
@@ -439,6 +441,14 @@ def main(target, mode, interval, force, status, no_banner):
         console.print("  python reconxp.py example.com --mode passive")
         console.print("  python reconxp.py --mode auto\n")
         sys.exit(1)
+
+    from backend.utils.scope import InvalidDomain, normalize_domain
+    try:
+        target = normalize_domain(target)
+    except InvalidDomain as e:
+        console.print(f"[bold red]{e}[/bold red]")
+        console.print("[dim]Pass a bare domain name such as example.com (no scheme, path or IP).[/dim]")
+        sys.exit(2)
 
     if force:
         console.print(f"[bold yellow]⚡ Force rescan: {target}[/bold yellow]\n")

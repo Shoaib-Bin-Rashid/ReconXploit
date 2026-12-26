@@ -32,7 +32,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="ReconXploit API",
     description=(
-        "## Ultimate Automated Recon Platform\n\n"
+        "## Attack surface reconnaissance automation\n\n"
         "REST API for managing targets, viewing scan results, "
         "vulnerabilities, and controlling the scheduler.\n\n"
         "### Quick start\n"

@@ -90,6 +90,9 @@ class Settings(BaseSettings):
         default=_yaml.get("notifications", {}).get("telegram", {}).get("chat_id")
     )
 
+    # Full notifications block (telegram / discord / slack), read by AlertManager
+    notifications: dict = Field(default=_yaml.get("notifications", {}) or {})
+
     # Scanning
     max_concurrent_scans: int = Field(
         default=_yaml.get("scanning", {}).get("max_concurrent_scans", 3)
@@ -121,7 +124,7 @@ class Settings(BaseSettings):
     tool_assetfinder: str = Field(default=_yaml.get("tools", {}).get("assetfinder", "assetfinder"))
     tool_amass: str = Field(default=_yaml.get("tools", {}).get("amass", "amass"))
     tool_findomain: str = Field(default=_yaml.get("tools", {}).get("findomain", "findomain"))
-    tool_httpx: str = Field(default=_yaml.get("tools", {}).get("httpx", "/opt/homebrew/bin/httpx"))
+    tool_httpx: str = Field(default=_yaml.get("tools", {}).get("httpx", "httpx"))
     tool_gowitness: str = Field(default=_yaml.get("tools", {}).get("gowitness", "gowitness"))
     tool_naabu: str = Field(default=_yaml.get("tools", {}).get("naabu", "naabu"))
     tool_nmap: str = Field(default=_yaml.get("tools", {}).get("nmap", "nmap"))

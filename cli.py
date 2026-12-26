@@ -28,8 +28,8 @@ BANNER = """
 
 def print_banner():
     console.print(f"[bold red]{BANNER}[/bold red]")
-    console.print("[bold cyan]  Ultimate Automated Recon Platform[/bold cyan]")
-    console.print("[dim]  v0.1.0 | Bug Bounty Intelligence Engine[/dim]\n")
+    console.print("[bold cyan]  Attack surface reconnaissance automation[/bold cyan]")
+    console.print("[dim]  v0.1.0 | authorized targets only[/dim]\n")
 
 
 @click.group()
@@ -37,8 +37,8 @@ def print_banner():
 def cli():
     """
     \b
-    ReconXploit - Ultimate Automated Recon Platform
-    Automate 90% of your bug bounty reconnaissance workflow.
+    ReconXploit - target and result management.
+    Only scan systems you are authorized to test.
     """
     pass
 
@@ -62,6 +62,15 @@ def _ensure_targets_file():
         )
 
 
+def _valid_domain(value: str) -> str:
+    """Normalise a target argument or exit with a usage error."""
+    from backend.utils.scope import InvalidDomain, normalize_domain
+    try:
+        return normalize_domain(value)
+    except InvalidDomain as e:
+        raise click.BadParameter(str(e), param_hint="DOMAIN")
+
+
 def _save_target_to_file(domain: str, org: str = None, description: str = None, status: str = "active"):
     """Append a new target line to data/targets.txt."""
     _ensure_targets_file()
@@ -78,7 +87,7 @@ def _remove_target_from_file(domain: str):
     if not TARGETS_FILE.exists():
         return
     lines = TARGETS_FILE.read_text().splitlines(keepends=True)
-    new_lines = [l for l in lines if l.startswith("#") or not l.startswith(domain)]
+    new_lines = [l for l in lines if l.startswith("#") or l.split("|")[0].strip() != domain]
     TARGETS_FILE.write_text("".join(new_lines))
 
 
@@ -94,6 +103,7 @@ def _remove_target_from_file(domain: str):
 def add_target(domain: str, org: str, schedule: str, description: str):
     """Add a new reconnaissance target."""
     print_banner()
+    domain = _valid_domain(domain)
 
     from backend.models.database import get_db_context, check_connection
     from backend.models.models import Target
@@ -232,6 +242,7 @@ def remove_target(domain: str, confirm: bool):
 def run_scan(domain: str, scan_type: str, phases: tuple):
     """Run a reconnaissance scan against a target."""
     print_banner()
+    domain = _valid_domain(domain)
 
     from backend.models.database import get_db_context, check_connection
     from backend.models.models import Target, Scan
@@ -396,20 +407,23 @@ def show_results(domain: str, result_type: str, severity: str, output_json: bool
 
 
 def _show_summary(db, target):
-    from backend.models.models import Subdomain, LiveHost, Vulnerability, Port, Change
+    # Live hosts, ports and vulnerabilities are stored per scan (they have no
+    # target_id and their optional host links are not filled in), so reach the
+    # target through the scan.
+    from backend.models.models import Subdomain, LiveHost, Vulnerability, Port, Change, Scan
 
     subdomain_count = db.query(Subdomain).filter(
         Subdomain.target_id == target.id, Subdomain.is_active == True
     ).count()
 
-    live_count = db.query(LiveHost).join(Subdomain).filter(
-        Subdomain.target_id == target.id, LiveHost.is_active == True
+    live_count = db.query(LiveHost).join(Scan, LiveHost.scan_id == Scan.id).filter(
+        Scan.target_id == target.id, LiveHost.is_active == True
     ).count()
 
     vuln_counts = {}
     for sev in ["critical", "high", "medium", "low"]:
-        vuln_counts[sev] = db.query(Vulnerability).join(LiveHost).join(Subdomain).filter(
-            Subdomain.target_id == target.id,
+        vuln_counts[sev] = db.query(Vulnerability).join(Scan, Vulnerability.scan_id == Scan.id).filter(
+            Scan.target_id == target.id,
             Vulnerability.severity == sev,
             Vulnerability.status == "new"
         ).count()
@@ -464,10 +478,10 @@ def _show_subdomains(db, target, output_json: bool):
 
 
 def _show_vulnerabilities(db, target, severity_filter: str, output_json: bool):
-    from backend.models.models import Vulnerability, LiveHost, Subdomain
+    from backend.models.models import Vulnerability, Scan
 
-    query = db.query(Vulnerability).join(LiveHost).join(Subdomain).filter(
-        Subdomain.target_id == target.id, Vulnerability.status == "new"
+    query = db.query(Vulnerability).join(Scan, Vulnerability.scan_id == Scan.id).filter(
+        Scan.target_id == target.id, Vulnerability.status == "new"
     )
     if severity_filter:
         query = query.filter(Vulnerability.severity == severity_filter)
@@ -511,10 +525,10 @@ def _show_vulnerabilities(db, target, severity_filter: str, output_json: bool):
 
 
 def _show_ports(db, target, output_json: bool):
-    from backend.models.models import Port, LiveHost, Subdomain
+    from backend.models.models import Port, Scan
 
-    ports = db.query(Port).join(LiveHost).join(Subdomain).filter(
-        Subdomain.target_id == target.id, Port.state == "open"
+    ports = db.query(Port).join(Scan, Port.scan_id == Scan.id).filter(
+        Scan.target_id == target.id, Port.state == "open"
     ).order_by(Port.ip_address, Port.port).all()
 
     if output_json:

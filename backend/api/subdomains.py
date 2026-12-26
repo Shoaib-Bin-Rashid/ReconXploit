@@ -15,7 +15,7 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
 from backend.models.database import get_db_context
-from backend.models.models import Subdomain, LiveHost, Target
+from backend.models.models import Subdomain, LiveHost, Scan, Target
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -105,7 +105,9 @@ def live_hosts_for_target(
         target = db.query(Target).filter(Target.domain == domain).first()
         if not target:
             raise HTTPException(404, f"Target '{domain}' not found")
-        q = db.query(LiveHost).filter(LiveHost.target_id == target.id)
+        # live_hosts has no target_id column; scope through the scan.
+        q = db.query(LiveHost).join(Scan, LiveHost.scan_id == Scan.id)\
+              .filter(Scan.target_id == target.id)
         if status_code:
             q = q.filter(LiveHost.status_code == status_code)
         hosts = q.order_by(LiveHost.first_seen.desc()).limit(limit).all()
@@ -120,10 +122,10 @@ def _sub_out(s: Subdomain) -> SubdomainOut:
     return SubdomainOut(
         id            = s.id,
         subdomain     = s.subdomain,
-        source        = getattr(s, "source", None),
-        ip_address    = getattr(s, "ip_address", None),
-        is_active     = getattr(s, "is_active", None),
-        discovered_at = getattr(s, "discovered_at", None),
+        source        = s.source,
+        ip_address    = s.ip_address,
+        is_active     = s.is_active,
+        discovered_at = s.first_seen,
     )
 
 
@@ -132,11 +134,11 @@ def _host_out(h: LiveHost) -> LiveHostOut:
         id             = h.id,
         url            = h.url,
         status_code    = h.status_code,
-        title          = getattr(h, "title", None),
-        server         = getattr(h, "server", None),
-        waf            = getattr(h, "waf", None),
-        cdn            = getattr(h, "cdn", None),
-        ip_address     = getattr(h, "ip_address", None),
-        content_length = getattr(h, "content_length", None),
-        probed_at      = getattr(h, "probed_at", None),
+        title          = h.title,
+        server         = h.server_header,
+        waf            = h.waf_detected,
+        cdn            = h.cdn_detected,
+        ip_address     = None,  # the live_hosts table does not store the resolved IP
+        content_length = h.content_length,
+        probed_at      = h.last_seen,
     )

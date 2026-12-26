@@ -239,7 +239,7 @@ class ChangeDetector:
     def _normalize_ports(ports: List[Dict]) -> List[Dict]:
         return [
             {
-                "host":     p.get("host", "") or p.get("ip_address", ""),
+                "host":     p.get("host") or p.get("ip_address") or p.get("ip", ""),
                 "port":     int(p.get("port", 0)),
                 "service":  p.get("service_name") or p.get("service", ""),
                 "version":  p.get("service_version") or p.get("version", ""),
