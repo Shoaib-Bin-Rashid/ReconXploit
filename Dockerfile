@@ -1,3 +1,5 @@
+# Not built or tested in CI. Installs the latest versions of third-party tools
+# at build time, so a build that worked once may not work later.
 FROM python:3.11-slim
 
 # Install system dependencies and tools
@@ -6,7 +8,7 @@ RUN apt-get update && apt-get install -y \
     curl \
     git \
     nmap \
-    masscan \
+    unzip \
     chromium \
     ca-certificates \
     && rm -rf /var/lib/apt/lists/*
@@ -30,11 +32,11 @@ RUN go install -v github.com/projectdiscovery/subfinder/v2/cmd/subfinder@latest 
     go install -v github.com/sensepost/gowitness@latest
 
 # Install findomain
-RUN wget https://github.com/Findomain/Findomain/releases/latest/download/findomain-linux-i386.zip && \
-    unzip findomain-linux-i386.zip && \
+RUN wget https://github.com/Findomain/Findomain/releases/latest/download/findomain-linux.zip && \
+    unzip findomain-linux.zip && \
     chmod +x findomain && \
     mv findomain /usr/local/bin/ && \
-    rm findomain-linux-i386.zip
+    rm findomain-linux.zip
 
 # Set up project directory
 WORKDIR /app
@@ -42,6 +44,10 @@ COPY backend/requirements.txt .
 
 # Install Python dependencies
 RUN pip install --no-cache-dir -r requirements.txt
+
+# The Python httpx package installs an "httpx" command that comes first on PATH;
+# point the validator at the ProjectDiscovery binary explicitly.
+ENV RECON_TOOL_HTTPX=/root/go/bin/httpx
 
 # Copy project files
 COPY . .

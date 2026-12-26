@@ -49,7 +49,13 @@ class SubdomainDiscovery:
             except Exception as e:
                 logger.warning(f"{runner.__name__} failed: {e}")
 
-        count = self._store_results()
+        try:
+            count = self._store_results()
+        except Exception as e:
+            # Same behaviour as the later phases: without a database the scan
+            # carries on and the results are still written to the text file.
+            logger.warning(f"DB store failed: {e}. Results still saved to file.")
+            count = len(self.get_subdomains())
         # Deduplicated list for file storage
         from backend.utils.dedup import dedup_subdomains
         deduped = dedup_subdomains(list(self.results))

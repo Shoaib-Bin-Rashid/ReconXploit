@@ -156,7 +156,7 @@ class FakeTools:
 
 
 @pytest.fixture
-def tools(monkeypatch, sqlite_db):
+def fake_tools(monkeypatch):
     from backend.core.config import settings
     from backend.modules.screenshots import ScreenshotEngine
 
@@ -168,7 +168,15 @@ def tools(monkeypatch, sqlite_db):
     monkeypatch.setattr(ScreenshotEngine, "_has_tool", staticmethod(lambda name: False))
     monkeypatch.setattr(ScreenshotEngine, "_find_chrome", staticmethod(lambda: None))
     monkeypatch.setattr(settings, "notifications", {})
+    # Not root: the root-only nmap UDP pass stays off wherever the suite runs.
+    monkeypatch.setattr("os.getuid", lambda: 1000)
     return fake
+
+
+@pytest.fixture
+def tools(fake_tools, sqlite_db):
+    """Fake tools plus a working (SQLite) database."""
+    return fake_tools
 
 
 def _rows(sqlite_db, model):
@@ -318,6 +326,25 @@ class TestCliPipeline:
         assert result.exit_code == 2
         assert tools.calls == [] and tools.requests == []
         assert _rows(sqlite_db, Target) == []
+
+
+class TestWithoutDatabase:
+    def test_scan_completes_and_writes_files_when_the_database_is_down(self, fake_tools, _isolated_data_dir):
+        """conftest makes every session raise OperationalError unless sqlite_db is requested."""
+        import reconxp
+
+        reconxp.run_scan(DOMAIN, "full")
+
+        data = _isolated_data_dir / "data"
+        subdomains = (data / "subdomains/example.com.txt").read_text()
+        assert "dev.example.com" in subdomains and "notexample.com" not in subdomains
+        assert "HOST: 192.0.2.10" in (data / "ports/example.com.txt").read_text()
+        vulns = (data / "vulnerabilities/example.com.txt").read_text()
+        assert "git-config" in vulns and "https://api.example.com/.git/config" in vulns
+        report = json.loads((data / "outputs/example.com_report.json").read_text())
+        assert len(report["live_hosts"]) == 2
+        assert len(list((data / "reports").glob("example.com_*.html"))) == 1
+        assert (data / "snapshots/example.com_latest.json").exists()
 
 
 class TestSchedulerPipeline:

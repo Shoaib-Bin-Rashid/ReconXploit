@@ -98,7 +98,7 @@ def save_live_hosts(domain: str, hosts: list[dict]) -> Path:
             f.write(f"IP:      {h.get('ip', '')}\n")
             f.write(f"WAF:     {h.get('waf', 'None detected')}\n")
             f.write(f"CDN:     {h.get('cdn', 'None detected')}\n")
-            f.write(f"TLS:     {h.get('tls', '')}\n")
+            f.write(f"TLS:     {'yes' if h.get('tls_info') else 'no'}\n")
             f.write("-" * 40 + "\n")
 
         f.write(f"\n# Live URLs only (copy-paste ready):\n")
@@ -129,7 +129,7 @@ def save_ports(domain: str, port_results: list[dict]) -> Path:
         # Group by host
         by_host: dict[str, list] = {}
         for p in port_results:
-            host = p.get("host", "unknown")
+            host = p.get("host") or p.get("ip") or "unknown"   # PortScanner emits "ip"
             by_host.setdefault(host, []).append(p)
 
         for host, ports in sorted(by_host.items()):
@@ -169,8 +169,7 @@ def save_vulnerabilities(domain: str, vulns: list[dict]) -> Path:
             severity = v.get("severity", "").upper()
             f.write(f"[{severity}] {v.get('name', '')}\n")
             f.write(f"  Template:    {v.get('template_id', '')}\n")
-            f.write(f"  URL:         {v.get('url', '')}\n")
-            f.write(f"  Matched:     {v.get('matched', '')}\n")
+            f.write(f"  URL:         {v.get('matched_at') or v.get('url', '')}\n")
             f.write(f"  Description: {v.get('description', '')}\n")
             f.write("-" * 40 + "\n")
 

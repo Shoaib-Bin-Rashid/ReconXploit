@@ -1,3 +1,10 @@
+> **Status of this document.** These are the design notes written before the
+> code. They describe the intended scope, not what is implemented: ASN and cloud
+> enumeration, DNS brute forcing, subdomain takeover checks, parameter and
+> directory fuzzing, anomaly detection and several of the tools named below do
+> not exist in this repository. The [README](../README.md) describes what the
+> code does.
+
 # 🔒 ReconXploit - Technical Architecture
 
 ## Security Professional's Deep Dive
